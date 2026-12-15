@@ -1,0 +1,28 @@
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+google-services.json
+GoogleService-Info.plist
+
+# Rust
+/backend/target/
+**/*.rs.bk
+
+# Flutter / Dart
+/mobile/.dart_tool/
+/mobile/build/
+/mobile/.flutter-plugins
+/mobile/.flutter-plugins-dependencies
+/mobile/lib/generated/
+/docs/api/
+
+# editors
+.DS_Store
+.idea/
+.vscode/
+*.swpv
