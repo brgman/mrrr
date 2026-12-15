@@ -1,0 +1,27 @@
+name: music-room
+
+services:
+  backend:
+    build:
+      context: ./docker/backend-dev
+    image: localhost/music-room-backend-dev:1
+    working_dir: /app/backend
+    init: true
+    volumes:
+      # Source code from the host. ":z" relabels it for SELinux (Fedora, podman)
+      - ./:/app:z
+      # Caches that survive between runs, stored in named volumes
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-target:/app/backend/target
+    ports:
+      # Published on localhost only, not on the whole network
+      - "127.0.0.1:50051:50051"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: ["cargo", "run", "--locked"]
+
+volumes:
+  cargo-registry:
+  cargo-target:
