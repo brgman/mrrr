@@ -6,6 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+
+tonic = "0.14"
+tonic-health = "0.14"
+tonic-reflection = "0.14"
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic.workspace = true
+tonic-health.workspace = true
+tonic-reflection.workspace = true
+tokio-stream.workspace = true
+
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

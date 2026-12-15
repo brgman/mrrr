@@ -1,6 +1,7 @@
 //! back-end entry point
 
 mod config;
+mod server;
 
 use std::process::ExitCode;
 
@@ -8,6 +9,7 @@ use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
+use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -33,12 +35,28 @@ async fn main() -> ExitCode {
     };
 
     info!(?config, "configuration loaded");
-    info!(addr = %config.server_addr, "server starting (no gRPC service yet)");
+   
+        // 4. Bind the port ourselves, so "address already in use" is a clear error.
+    let listener = match TcpListener::bind(config.server_addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            error!(error = %e, addr = %config.server_addr, "cannot bind address");
+            return ExitCode::FAILURE;
+        }
+    };
+    info!(addr = %config.server_addr, "gRPC server listening");
 
-    // Ctrl+C or SIGTERM
-    shutdown_signal().await;
-    info!("shutdown signal received, bye");
-    ExitCode::SUCCESS
+    // 5. Serve until Ctrl+C or SIGTERM. In-flight requests are allowed to finish.
+    match server::serve(listener, config.grpc_reflection, shutdown_signal()).await {
+        Ok(()) => {
+            info!("server stopped cleanly");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            error!(error = %e, "server failed");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn init_tracing() {
@@ -77,4 +95,5 @@ async fn shutdown_signal() {
         () = ctrl_c => {},
         () = terminate => {},
     }
+    info!("shutdown signal received, draining connections");
 }

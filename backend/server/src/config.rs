@@ -22,6 +22,7 @@ pub struct Config {
     pub server_addr: SocketAddr,
     #[expect(dead_code, reason = "used by the auth service in commit 06")]
     pub jwt_secret: SecretString,
+    pub grpc_reflection: bool,
 }
 
 impl Config {
@@ -36,6 +37,7 @@ impl Config {
     where
         F: Fn(&str) -> Option<String>,
     {
+        let grpc_reflection = optional_bool(&lookup, "GRPC_REFLECTION", false)?;
         let server_addr = required(&lookup, "SERVER_ADDR")?
             .parse::<SocketAddr>()
             .map_err(|e| ConfigError::Invalid {
@@ -54,6 +56,7 @@ impl Config {
         Ok(Self {
             server_addr,
             jwt_secret,
+            grpc_reflection,
         })
     }
 }
