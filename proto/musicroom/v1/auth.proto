@@ -1,3 +1,4 @@
+// Authentication API. This file is the contract between the server and the app.
 syntax = "proto3";
 
 package musicroom.v1;
@@ -12,6 +13,20 @@ service AuthService {
   // Errors: INVALID_ARGUMENT (malformed input),
   //         UNAUTHENTICATED (unknown email OR wrong password: same answer).
   rpc Login(LoginRequest) returns (LoginResponse);
+
+  // Confirms the email address with the token received by email.
+  // Errors: INVALID_ARGUMENT (token unknown, expired or already used).
+  rpc VerifyEmail(VerifyEmailRequest) returns (VerifyEmailResponse);
+
+  // Sends a password reset token by email. The answer is ALWAYS the same,
+  // whether the email has an account or not: it must not reveal accounts.
+  // Errors: INVALID_ARGUMENT (malformed email).
+  rpc RequestPasswordReset(RequestPasswordResetRequest) returns (RequestPasswordResetResponse);
+
+  // Sets a new password using the token received by email.
+  // Errors: INVALID_ARGUMENT (weak password, or token unknown, expired
+  //         or already used).
+  rpc ResetPassword(ResetPasswordRequest) returns (ResetPasswordResponse);
 }
 
 message RegisterRequest {
@@ -32,3 +47,22 @@ message LoginResponse {
   string access_token = 1;       // JWT, send it as metadata "authorization: Bearer <token>"
   int64 expires_in_seconds = 2;  // lifetime of the access token
 }
+
+message VerifyEmailRequest {
+  string token = 1;  // 64 lowercase hexadecimal characters
+}
+
+message VerifyEmailResponse {}
+
+message RequestPasswordResetRequest {
+  string email = 1;
+}
+
+message RequestPasswordResetResponse {}
+
+message ResetPasswordRequest {
+  string token = 1;         // 64 lowercase hexadecimal characters
+  string new_password = 2;  // 10 to 128 bytes
+}
+
+message ResetPasswordResponse {}

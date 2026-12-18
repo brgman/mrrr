@@ -65,3 +65,5 @@ grpc -H 'authorization: Bearer faux' -d '{}' 127.0.0.1:50051 musicroom.v1.UserSe
 # 3. login, puis Me avec le vrai jeton: renvoie userId, email, emailVerified false
 TOKEN=$(grpc -d '{"email":"test1@example.com","password":"correct horse battery"}' 127.0.0.1:50051 musicroom.v1.AuthService/Login | grep accessToken | cut -d'"' -f4)
 grpc -H "authorization: Bearer $TOKEN" -d '{}' 127.0.0.1:50051 musicroom.v1.UserService/Me
+
+

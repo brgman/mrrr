@@ -7,11 +7,17 @@ use tokio::sync::Semaphore;
 use tonic::{Request, Response, Status};
 use tracing::{error, info};
 
+use super::email_tokens::{self, Purpose};
 use super::password::{HashError, PasswordService};
 use super::token::{ACCESS_TTL, TokenService};
 use super::validate::{check_password, normalize_email};
+use crate::mail::{Mail, MailKind, Mailer};
 use crate::proto::v1::auth_service_server::AuthService;
-use crate::proto::v1::{LoginRequest, LoginResponse, RegisterRequest, RegisterResponse};
+use crate::proto::v1::{
+    LoginRequest, LoginResponse, RegisterRequest, RegisterResponse, RequestPasswordResetRequest,
+    RequestPasswordResetResponse, ResetPasswordRequest, ResetPasswordResponse, VerifyEmailRequest,
+    VerifyEmailResponse,
+};
 use crate::users::{self, UserError};
 
 /// Max password hashes computed at the same time. Each one uses ~19 MiB and
@@ -25,15 +31,21 @@ pub struct AuthServiceImpl {
     pool: PgPool,
     passwords: Arc<PasswordService>,
     tokens: Arc<TokenService>,
+    mailer: Arc<dyn Mailer>,
     hash_permits: Arc<Semaphore>,
 }
 
 impl AuthServiceImpl {
-    pub fn new(pool: PgPool, tokens: Arc<TokenService>) -> Result<Self, HashError> {
+    pub fn new(
+        pool: PgPool,
+        tokens: Arc<TokenService>,
+        mailer: Arc<dyn Mailer>,
+    ) -> Result<Self, HashError> {
         Ok(Self {
             pool,
             passwords: Arc::new(PasswordService::new()?),
             tokens,
+            mailer,
             hash_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_HASHES)),
         })
     }
@@ -83,6 +95,16 @@ impl AuthService for AuthServiceImpl {
         match users::create(&self.pool, &email, &hash).await {
             Ok(id) => {
                 info!(user_id = %id, "account created");
+                // The account exists even if this fails: the user can ask
+                // for a new validation email once logged in.
+                match email_tokens::issue(&self.pool, id, Purpose::VerifyEmail).await {
+                    Ok(token) => self.mailer.send(Mail {
+                        to: email,
+                        kind: MailKind::VerifyEmail,
+                        token,
+                    }),
+                    Err(e) => error!(user_id = %id, detail = %e, "cannot create validation token"),
+                }
                 Ok(Response::new(RegisterResponse {
                     user_id: id.to_string(),
                 }))
@@ -148,6 +170,83 @@ impl AuthService for AuthServiceImpl {
             expires_in_seconds: i64::try_from(ACCESS_TTL.as_secs()).unwrap_or(i64::MAX),
         }))
     }
+
+    async fn verify_email(
+        &self,
+        request: Request<VerifyEmailRequest>,
+    ) -> Result<Response<VerifyEmailResponse>, Status> {
+        let token = request.into_inner().token;
+        if !email_tokens::looks_valid(&token) {
+            return Err(invalid_token());
+        }
+        match email_tokens::confirm_email(&self.pool, &token).await {
+            Ok(Some(user_id)) => {
+                info!(user_id = %user_id, "email verified");
+                Ok(Response::new(VerifyEmailResponse {}))
+            }
+            Ok(None) => Err(invalid_token()),
+            Err(e) => Err(internal(&e.to_string())),
+        }
+    }
+
+    async fn request_password_reset(
+        &self,
+        request: Request<RequestPasswordResetRequest>,
+    ) -> Result<Response<RequestPasswordResetResponse>, Status> {
+        let email = normalize_email(&request.into_inner().email)
+            .map_err(|e| Status::invalid_argument(e.to_string()))?;
+
+        let found = users::find_id_by_email(&self.pool, &email)
+            .await
+            .map_err(|e| internal(&e.to_string()))?;
+        if let Some(user_id) = found {
+            // A failure here is logged but NOT reported: an error answer only
+            // for existing accounts would reveal which emails are registered.
+            match email_tokens::issue(&self.pool, user_id, Purpose::ResetPassword).await {
+                Ok(token) => self.mailer.send(Mail {
+                    to: email,
+                    kind: MailKind::ResetPassword,
+                    token,
+                }),
+                Err(e) => error!(user_id = %user_id, detail = %e, "cannot create reset token"),
+            }
+        }
+        // Same answer and same log line whether the account exists or not.
+        info!("password reset requested");
+        Ok(Response::new(RequestPasswordResetResponse {}))
+    }
+
+    async fn reset_password(
+        &self,
+        request: Request<ResetPasswordRequest>,
+    ) -> Result<Response<ResetPasswordResponse>, Status> {
+        let req = request.into_inner();
+        if !email_tokens::looks_valid(&req.token) {
+            return Err(invalid_token());
+        }
+        // Checked BEFORE the token is used: a weak password does not burn it.
+        check_password(&req.new_password).map_err(|e| Status::invalid_argument(e.to_string()))?;
+
+        let new_password = req.new_password;
+        let hash = self
+            .run_hash_job(move |svc| svc.hash(&new_password))
+            .await?
+            .map_err(|e| internal(&e.to_string()))?;
+
+        match email_tokens::reset_password(&self.pool, &req.token, &hash).await {
+            Ok(Some(user_id)) => {
+                info!(user_id = %user_id, "password reset done");
+                Ok(Response::new(ResetPasswordResponse {}))
+            }
+            Ok(None) => Err(invalid_token()),
+            Err(e) => Err(internal(&e.to_string())),
+        }
+    }
+}
+
+/// One answer for unknown, expired, used or malformed tokens.
+fn invalid_token() -> Status {
+    Status::invalid_argument("invalid or expired token")
 }
 
 /// Logs the real cause on the server and gives the client a generic answer:
@@ -161,19 +260,26 @@ fn internal(detail: &str) -> Status {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::mail::MemoryMailer;
     use secrecy::SecretString;
     use tonic::Code;
 
     const PASSWORD: &str = "correct horse battery";
 
     fn service(pool: PgPool) -> AuthServiceImpl {
+        service_with_mailer(pool).0
+    }
+
+    fn service_with_mailer(pool: PgPool) -> (AuthServiceImpl, Arc<MemoryMailer>) {
+        let mailer = Arc::new(MemoryMailer::default());
         let tokens = Arc::new(
             TokenService::new(&SecretString::from(
                 "0123456789abcdef0123456789abcdef".to_owned(),
             ))
             .unwrap(),
         );
-        AuthServiceImpl::new(pool, tokens).unwrap()
+        let svc = AuthServiceImpl::new(pool, tokens, mailer.clone()).unwrap();
+        (svc, mailer)
     }
 
     async fn register(
@@ -271,5 +377,131 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code(), Code::Unauthenticated);
+    }
+
+    async fn verify(svc: &AuthServiceImpl, token: &str) -> Result<(), Status> {
+        svc.verify_email(Request::new(VerifyEmailRequest {
+            token: token.to_owned(),
+        }))
+        .await
+        .map(|_| ())
+    }
+
+    async fn is_verified(pool: &PgPool, email: &str) -> bool {
+        sqlx::query_scalar("SELECT email_verified_at IS NOT NULL FROM users WHERE email = $1")
+            .bind(email)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn register_sends_a_validation_email_that_verifies_the_account(pool: PgPool) {
+        let (svc, mailer) = service_with_mailer(pool.clone());
+        register(&svc, "paul@example.com", PASSWORD).await.unwrap();
+        assert!(!is_verified(&pool, "paul@example.com").await);
+
+        let mail = mailer.take_last().unwrap();
+        assert_eq!(mail.to, "paul@example.com");
+        assert_eq!(mail.kind, MailKind::VerifyEmail);
+
+        verify(&svc, &mail.token).await.unwrap();
+        assert!(is_verified(&pool, "paul@example.com").await);
+
+        // A token works once.
+        let err = verify(&svc, &mail.token).await.unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn garbage_and_unknown_tokens_get_the_same_answer(pool: PgPool) {
+        let svc = service(pool);
+        let garbage = verify(&svc, "garbage").await.unwrap_err();
+        let unknown = verify(&svc, &"ab".repeat(32)).await.unwrap_err();
+        assert_eq!(garbage.code(), Code::InvalidArgument);
+        assert_eq!(unknown.code(), Code::InvalidArgument);
+        assert_eq!(garbage.message(), unknown.message());
+    }
+
+    async fn request_reset(svc: &AuthServiceImpl, email: &str) -> Result<(), Status> {
+        svc.request_password_reset(Request::new(RequestPasswordResetRequest {
+            email: email.to_owned(),
+        }))
+        .await
+        .map(|_| ())
+    }
+
+    async fn reset(svc: &AuthServiceImpl, token: &str, password: &str) -> Result<(), Status> {
+        svc.reset_password(Request::new(ResetPasswordRequest {
+            token: token.to_owned(),
+            new_password: password.to_owned(),
+        }))
+        .await
+        .map(|_| ())
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn password_reset_changes_the_password_once(pool: PgPool) {
+        let (svc, mailer) = service_with_mailer(pool);
+        register(&svc, "quinn@example.com", PASSWORD).await.unwrap();
+        mailer.take_last().unwrap(); // the validation email
+
+        request_reset(&svc, "Quinn@Example.com").await.unwrap();
+        let mail = mailer.take_last().unwrap();
+        assert_eq!(mail.to, "quinn@example.com");
+        assert_eq!(mail.kind, MailKind::ResetPassword);
+
+        reset(&svc, &mail.token, "a brand new password")
+            .await
+            .unwrap();
+        assert!(login(&svc, "quinn@example.com", PASSWORD).await.is_err());
+        login(&svc, "quinn@example.com", "a brand new password")
+            .await
+            .unwrap();
+
+        // The token is used up.
+        let err = reset(&svc, &mail.token, "another password!")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reset_request_does_not_reveal_whether_the_account_exists(pool: PgPool) {
+        let (svc, mailer) = service_with_mailer(pool);
+        // Unknown account: same success answer, but no email.
+        request_reset(&svc, "ghost@example.com").await.unwrap();
+        assert_eq!(mailer.count(), 0);
+        // Malformed email is a plain input error, whatever the accounts are.
+        let err = request_reset(&svc, "not-an-email").await.unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn weak_new_password_does_not_burn_the_token(pool: PgPool) {
+        let (svc, mailer) = service_with_mailer(pool);
+        register(&svc, "rita@example.com", PASSWORD).await.unwrap();
+        request_reset(&svc, "rita@example.com").await.unwrap();
+        let mail = mailer.take_last().unwrap();
+
+        let err = reset(&svc, &mail.token, "short").await.unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument);
+        // The same token still works with a good password.
+        reset(&svc, &mail.token, "a good new password")
+            .await
+            .unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn validation_token_cannot_reset_a_password(pool: PgPool) {
+        let (svc, mailer) = service_with_mailer(pool);
+        register(&svc, "sam@example.com", PASSWORD).await.unwrap();
+        let mail = mailer.take_last().unwrap();
+        assert_eq!(mail.kind, MailKind::VerifyEmail);
+        let err = reset(&svc, &mail.token, "hacker password!")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument);
+        login(&svc, "sam@example.com", PASSWORD).await.unwrap();
     }
 }

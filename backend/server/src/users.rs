@@ -54,6 +54,14 @@ pub async fn find_credentials(
     Ok(row.map(|(id, password_hash)| Credentials { id, password_hash }))
 }
 
+/// Id of the account with this (already normalized) email, if any.
+pub async fn find_id_by_email(pool: &PgPool, email: &str) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE email = $1")
+        .bind(email)
+        .fetch_optional(pool)
+        .await
+}
+
 /// What the "who am I" call returns.
 #[derive(Debug)]
 pub struct Profile {

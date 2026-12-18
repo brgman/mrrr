@@ -3,6 +3,7 @@
 mod auth;
 mod config;
 mod db;
+mod mail;
 mod proto;
 mod request_log;
 mod server;
@@ -19,6 +20,7 @@ use tracing_subscriber::EnvFilter;
 use crate::auth::service::AuthServiceImpl;
 use crate::auth::token::TokenService;
 use crate::config::Config;
+use crate::mail::{LogMailer, Mailer};
 use crate::user_service::UserServiceImpl;
 
 #[tokio::main]
@@ -70,7 +72,9 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let auth = match AuthServiceImpl::new(pool.clone(), Arc::clone(&tokens)) {
+    // Development mailer: writes emails in the log (see mail.rs).
+    let mailer: Arc<dyn Mailer> = Arc::new(LogMailer);
+    let auth = match AuthServiceImpl::new(pool.clone(), Arc::clone(&tokens), Arc::clone(&mailer)) {
         Ok(auth) => auth,
         Err(e) => {
             error!(error = %e, "cannot start authentication service");
@@ -78,7 +82,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    let users = UserServiceImpl::new(pool.clone());
+    let users = UserServiceImpl::new(pool.clone(), mailer);
 
     // 6. Bind the port ourselves, so "address already in use" is a clear error.
     let listener = match TcpListener::bind(config.server_addr).await {

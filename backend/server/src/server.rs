@@ -105,6 +105,7 @@ where
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::mail::{LogMailer, Mailer};
     use crate::proto::v1::MeRequest;
     use crate::proto::v1::user_service_client::UserServiceClient;
     use secrecy::SecretString;
@@ -128,9 +129,11 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (stop, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let tokens = Arc::new(TokenService::new(&SecretString::from("x".repeat(32))).unwrap());
+        let mailer: Arc<dyn Mailer> = Arc::new(LogMailer);
         let services = Services {
-            auth: AuthServiceImpl::new(pool.clone(), Arc::clone(&tokens)).unwrap(),
-            users: UserServiceImpl::new(pool),
+            auth: AuthServiceImpl::new(pool.clone(), Arc::clone(&tokens), Arc::clone(&mailer))
+                .unwrap(),
+            users: UserServiceImpl::new(pool, mailer),
             tokens: Arc::clone(&tokens),
         };
         let handle = tokio::spawn(serve(listener, services, false, async {

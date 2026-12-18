@@ -9,6 +9,12 @@ service UserService {
   // Errors: UNAUTHENTICATED (missing, invalid or expired token,
   //         or the account no longer exists).
   rpc Me(MeRequest) returns (MeResponse);
+
+  // Sends a new email validation token to the address of the caller.
+  // Errors: UNAUTHENTICATED (see Me),
+  //         FAILED_PRECONDITION (the email is already verified).
+  rpc RequestEmailVerification(RequestEmailVerificationRequest)
+      returns (RequestEmailVerificationResponse);
 }
 
 message MeRequest {}
@@ -18,3 +24,7 @@ message MeResponse {
   string email = 2;          // normalized (lowercase)
   bool email_verified = 3;   // true once the email link has been used
 }
+
+message RequestEmailVerificationRequest {}
+
+message RequestEmailVerificationResponse {}
