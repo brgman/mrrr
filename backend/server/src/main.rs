@@ -1,21 +1,22 @@
 //! back-end entry point
 
 mod config;
+mod db;
+mod request_log;
 mod server;
 
 use std::process::ExitCode;
 
+use tokio::net::TcpListener;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
-use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let dotenv_result = dotenvy::dotenv();
 
-    // RUST_LOG controls the level "info" is the default if RUST_LOG is not set
     init_tracing();
 
     if let Err(e) = dotenv_result {
@@ -26,6 +27,7 @@ async fn main() -> ExitCode {
         info!("no .env file found, using process environment only");
     }
 
+    // 3. Load and validate config. Fail fast: never start half-configured.
     let config = match Config::from_env() {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -34,9 +36,19 @@ async fn main() -> ExitCode {
         }
     };
 
+    // `config` is printed with Debug: the secrets show as [REDACTED].
     info!(?config, "configuration loaded");
-   
-        // 4. Bind the port ourselves, so "address already in use" is a clear error.
+
+    // 4. Connect to PostgreSQL and apply migrations before accepting traffic.
+    let pool = match db::connect_and_migrate(&config.database_url).await {
+        Ok(pool) => pool,
+        Err(e) => {
+            error!(error = %e, "database unavailable");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // 5. Bind the port ourselves, so "address already in use" is a clear error.
     let listener = match TcpListener::bind(config.server_addr).await {
         Ok(l) => l,
         Err(e) => {
@@ -46,8 +58,13 @@ async fn main() -> ExitCode {
     };
     info!(addr = %config.server_addr, "gRPC server listening");
 
-    // 5. Serve until Ctrl+C or SIGTERM. In-flight requests are allowed to finish.
-    match server::serve(listener, config.grpc_reflection, shutdown_signal()).await {
+    // 6. Serve until Ctrl+C or SIGTERM. In-flight requests are allowed to finish.
+    let result = server::serve(listener, config.grpc_reflection, shutdown_signal()).await;
+
+    // Close database connections cleanly before exiting.
+    pool.close().await;
+
+    match result {
         Ok(()) => {
             info!("server stopped cleanly");
             ExitCode::SUCCESS
@@ -67,7 +84,7 @@ fn init_tracing() {
         .init();
 }
 
-/// Resolves when the process receives Ctrl+C (all OS) or SIGTERM (Unix)
+/// Resolves when the process receives Ctrl+C (all OS) or SIGTERM (Unix).
 async fn shutdown_signal() {
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
