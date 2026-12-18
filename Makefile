@@ -59,7 +59,7 @@ backend-build: ## Compile the back-end (debug)
 
 backend-run: ## Run the back-end on 127.0.0.1:50051 (needs: make db-up)
 	$(COMPOSE) run --rm --no-deps --service-ports backend
-	
+
 backend-test: ## Run back-end unit tests
 	$(RUN_BACKEND) cargo test --locked
 
@@ -69,6 +69,11 @@ backend-fmt: ## Reformat Rust code in place (rustfmt)
 backend-lint: ## Check formatting and run clippy with warnings as errors
 	$(RUN_BACKEND) cargo fmt --check
 	$(RUN_BACKEND) cargo clippy --locked --all-targets -- -D warnings
+
+backend-re:
+	podman ps --format '{{.ID}}  {{.Names}}  {{.Ports}}' | grep 50051
+	podman ps -a --filter name=backend --format '{{.ID}}' | xargs -r podman rm -f
+	make backend-run
 
 grpc-list: ## List gRPC services (needs backend-run + GRPC_REFLECTION=true)
 	$(COMPOSE) --profile tools run --rm grpcurl -plaintext backend:50051 list

@@ -8,7 +8,7 @@ service AuthService {
   //         ALREADY_EXISTS (email already registered).
   rpc Register(RegisterRequest) returns (RegisterResponse);
 
-  // Checks the credentials and returns a short-lived access token.
+  // Checks the credentials and returns an access token (valid 24 hours).
   // Errors: INVALID_ARGUMENT (malformed input),
   //         UNAUTHENTICATED (unknown email OR wrong password: same answer).
   rpc Login(LoginRequest) returns (LoginResponse);
@@ -29,6 +29,6 @@ message LoginRequest {
 }
 
 message LoginResponse {
-  string access_token = 1;       // JWT, send it as "authorization: Bearer <token>"
+  string access_token = 1;       // JWT, send it as metadata "authorization: Bearer <token>"
   int64 expires_in_seconds = 2;  // lifetime of the access token
 }

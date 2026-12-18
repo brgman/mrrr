@@ -1,0 +1,20 @@
+// User API: who am I. Every call here needs a valid access token.
+syntax = "proto3";
+
+package musicroom.v1;
+
+service UserService {
+  // Returns the account of the caller (identified by the access token).
+  // Send the token as metadata: "authorization: Bearer <token>".
+  // Errors: UNAUTHENTICATED (missing, invalid or expired token,
+  //         or the account no longer exists).
+  rpc Me(MeRequest) returns (MeResponse);
+}
+
+message MeRequest {}
+
+message MeResponse {
+  string user_id = 1;        // UUID of the account
+  string email = 2;          // normalized (lowercase)
+  bool email_verified = 3;   // true once the email link has been used
+}

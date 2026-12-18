@@ -1,15 +1,21 @@
 //! gRPC server: assembles services and transport limits, then serves.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Server;
 use tracing::info;
 
+use crate::auth::interceptor::AuthInterceptor;
 use crate::auth::service::{AuthServiceImpl, MAX_MESSAGE_BYTES};
+use crate::auth::token::TokenService;
 use crate::proto::v1::auth_service_server::AuthServiceServer;
+use crate::proto::v1::user_service_server::UserServiceServer;
+use crate::user_service::UserServiceImpl;
 
 /// Max time to produce a response. Protects against slow or stuck handlers.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -28,13 +34,23 @@ pub enum ServeError {
     Transport(#[from] tonic::transport::Error),
 }
 
+/// Everything the server needs to answer calls.
+pub struct Services {
+    /// Public: Register and Login (no token needed).
+    pub auth: AuthServiceImpl,
+    /// Protected: every call needs a valid access token.
+    pub users: UserServiceImpl,
+    /// Used by the interceptor to verify access tokens.
+    pub tokens: Arc<TokenService>,
+}
+
 /// Serves all gRPC services on `listener` until `shutdown` resolves.
 ///
 /// Taking an already bound `TcpListener` (instead of an address) lets tests
 /// bind port 0 and get a free random port.
 pub async fn serve<F>(
     listener: TcpListener,
-    auth: AuthServiceImpl,
+    services: Services,
     enable_reflection: bool,
     shutdown: F,
 ) -> Result<(), ServeError>
@@ -45,6 +61,15 @@ where
     // SERVING by default. `_reporter` will let us mark sub-services later.
     let (_reporter, health_service) = tonic_health::server::health_reporter();
 
+    // The interceptor wraps ONLY the protected services. AuthService stays
+    // public because nobody has a token yet when calling Register or Login.
+    // New protected services must be wrapped the same way.
+    let interceptor = AuthInterceptor::new(services.tokens);
+    let users = InterceptedService::new(
+        UserServiceServer::new(services.users).max_decoding_message_size(MAX_MESSAGE_BYTES),
+        interceptor,
+    );
+
     let mut router = Server::builder()
         .timeout(REQUEST_TIMEOUT)
         .concurrency_limit_per_connection(MAX_CONCURRENT_PER_CONNECTION)
@@ -54,7 +79,10 @@ where
         // Outermost layer: sees every call, including unknown methods.
         .layer(crate::request_log::layer())
         .add_service(health_service)
-        .add_service(AuthServiceServer::new(auth).max_decoding_message_size(MAX_MESSAGE_BYTES));
+        .add_service(
+            AuthServiceServer::new(services.auth).max_decoding_message_size(MAX_MESSAGE_BYTES),
+        )
+        .add_service(users);
 
     if enable_reflection {
         // Reflection describes our API to tools like grpcurl. Useful in dev,
@@ -77,35 +105,69 @@ where
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
-    use crate::auth::token::TokenService;
+    use crate::proto::v1::MeRequest;
+    use crate::proto::v1::user_service_client::UserServiceClient;
     use secrecy::SecretString;
+    use sqlx::PgPool;
+    use tonic::{Code, Request};
     use tonic_health::pb::HealthCheckRequest;
     use tonic_health::pb::health_check_response::ServingStatus;
     use tonic_health::pb::health_client::HealthClient;
+    use uuid::Uuid;
 
-    #[tokio::test]
-    async fn health_check_reports_serving() {
-        // Port 0: the OS picks a free port, so tests never collide.
+    struct TestServer {
+        channel: tonic::transport::Channel,
+        tokens: Arc<TokenService>,
+        stop: tokio::sync::oneshot::Sender<()>,
+        handle: tokio::task::JoinHandle<Result<(), ServeError>>,
+    }
+
+    /// Starts the real server on a free port (port 0: the OS picks one).
+    async fn start(pool: PgPool) -> TestServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-
-        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-        // A lazy pool never connects until used: this test needs no database.
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://u:p@localhost/none")
-            .unwrap();
-        let tokens = TokenService::new(&SecretString::from("x".repeat(32))).unwrap();
-        let auth = AuthServiceImpl::new(pool, tokens).unwrap();
-        let server = tokio::spawn(serve(listener, auth, false, async {
+        let (stop, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let tokens = Arc::new(TokenService::new(&SecretString::from("x".repeat(32))).unwrap());
+        let services = Services {
+            auth: AuthServiceImpl::new(pool.clone(), Arc::clone(&tokens)).unwrap(),
+            users: UserServiceImpl::new(pool),
+            tokens: Arc::clone(&tokens),
+        };
+        let handle = tokio::spawn(serve(listener, services, false, async {
             let _ = stop_rx.await;
         }));
-
         let channel = tonic::transport::Channel::from_shared(format!("http://{addr}"))
             .unwrap()
             .connect()
             .await
             .unwrap();
-        let mut client = HealthClient::new(channel);
+        TestServer {
+            channel,
+            tokens,
+            stop,
+            handle,
+        }
+    }
+
+    impl TestServer {
+        /// Graceful shutdown must end the server without error.
+        async fn stop(self) {
+            self.stop.send(()).unwrap();
+            self.handle.await.unwrap().unwrap();
+        }
+    }
+
+    fn lazy_pool() -> PgPool {
+        // A lazy pool never connects until used: some tests need no database.
+        sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://u:p@localhost/none")
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn health_check_reports_serving() {
+        let server = start(lazy_pool()).await;
+        let mut client = HealthClient::new(server.channel.clone());
         let response = client
             .check(HealthCheckRequest {
                 service: String::new(),
@@ -114,9 +176,48 @@ mod tests {
             .unwrap()
             .into_inner();
         assert_eq!(response.status(), ServingStatus::Serving);
+        server.stop().await;
+    }
 
-        // Graceful shutdown must end the server without error.
-        stop_tx.send(()).unwrap();
-        server.await.unwrap().unwrap();
+    #[tokio::test]
+    async fn protected_call_without_valid_token_is_refused() {
+        // The interceptor refuses before any database access: no DB needed.
+        let server = start(lazy_pool()).await;
+        let mut client = UserServiceClient::new(server.channel.clone());
+
+        let err = client.me(MeRequest {}).await.unwrap_err();
+        assert_eq!(err.code(), Code::Unauthenticated);
+
+        let mut request = Request::new(MeRequest {});
+        request
+            .metadata_mut()
+            .insert("authorization", "Bearer not-a-token".parse().unwrap());
+        let err = client.me(request).await.unwrap_err();
+        assert_eq!(err.code(), Code::Unauthenticated);
+
+        server.stop().await;
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn protected_call_with_valid_token_returns_the_caller(pool: PgPool) {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email) VALUES ('hugo@example.com') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let server = start(pool).await;
+        let mut client = UserServiceClient::new(server.channel.clone());
+
+        let mut request = Request::new(MeRequest {});
+        let bearer = format!("Bearer {}", server.tokens.issue(id).unwrap());
+        request
+            .metadata_mut()
+            .insert("authorization", bearer.parse().unwrap());
+        let response = client.me(request).await.unwrap().into_inner();
+        assert_eq!(response.email, "hugo@example.com");
+        assert!(!response.email_verified);
+
+        server.stop().await;
     }
 }

@@ -6,9 +6,11 @@ mod db;
 mod proto;
 mod request_log;
 mod server;
+mod user_service;
 mod users;
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use tokio::net::TcpListener;
 use tracing::{error, info};
@@ -17,11 +19,16 @@ use tracing_subscriber::EnvFilter;
 use crate::auth::service::AuthServiceImpl;
 use crate::auth::token::TokenService;
 use crate::config::Config;
+use crate::user_service::UserServiceImpl;
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // 1. Load `.env` if present. A missing file is fine (production uses real
+    //    env vars), but a malformed file is an error we must not ignore.
     let dotenv_result = dotenvy::dotenv();
 
+    // 2. Start logging as early as possible. RUST_LOG controls the level,
+    //    "info" is the default if RUST_LOG is not set.
     init_tracing();
 
     if let Err(e) = dotenv_result {
@@ -41,7 +48,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    // `config` is printed with Debug: the secrets show as [REDACTED].
+    // `config` is printed with Debug: the secret shows as [REDACTED].
     info!(?config, "configuration loaded");
 
     // 4. Connect to PostgreSQL and apply migrations before accepting traffic.
@@ -54,20 +61,24 @@ async fn main() -> ExitCode {
     };
 
     // 5. Build the services (password hashing parameters are checked here).
+    //    ONE token service, shared (Arc) by the login code that issues tokens
+    //    and by the interceptor that verifies them.
     let tokens = match TokenService::new(&config.jwt_secret) {
-        Ok(tokens) => tokens,
+        Ok(tokens) => Arc::new(tokens),
         Err(e) => {
             error!(error = %e, "cannot use JWT_SECRET");
             return ExitCode::FAILURE;
         }
     };
-    let auth = match AuthServiceImpl::new(pool.clone(), tokens) {
+    let auth = match AuthServiceImpl::new(pool.clone(), Arc::clone(&tokens)) {
         Ok(auth) => auth,
         Err(e) => {
             error!(error = %e, "cannot start authentication service");
             return ExitCode::FAILURE;
         }
     };
+
+    let users = UserServiceImpl::new(pool.clone());
 
     // 6. Bind the port ourselves, so "address already in use" is a clear error.
     let listener = match TcpListener::bind(config.server_addr).await {
@@ -80,7 +91,17 @@ async fn main() -> ExitCode {
     info!(addr = %config.server_addr, "gRPC server listening");
 
     // 7. Serve until Ctrl+C or SIGTERM. In-flight requests are allowed to finish.
-    let result = server::serve(listener, auth, config.grpc_reflection, shutdown_signal()).await;
+    let result = server::serve(
+        listener,
+        server::Services {
+            auth,
+            users,
+            tokens,
+        },
+        config.grpc_reflection,
+        shutdown_signal(),
+    )
+    .await;
 
     // Close database connections cleanly before exiting.
     pool.close().await;

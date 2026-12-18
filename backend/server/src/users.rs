@@ -53,3 +53,24 @@ pub async fn find_credentials(
     .await?;
     Ok(row.map(|(id, password_hash)| Credentials { id, password_hash }))
 }
+
+/// What the "who am I" call returns.
+#[derive(Debug)]
+pub struct Profile {
+    pub email: String,
+    pub email_verified: bool,
+}
+
+/// `None` if the account does not exist (any more).
+pub async fn find_profile(pool: &PgPool, id: Uuid) -> Result<Option<Profile>, sqlx::Error> {
+    let row = sqlx::query_as::<_, (String, bool)>(
+        "SELECT email, email_verified_at IS NOT NULL FROM users WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(email, email_verified)| Profile {
+        email,
+        email_verified,
+    }))
+}

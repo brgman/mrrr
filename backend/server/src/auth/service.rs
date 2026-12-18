@@ -29,11 +29,11 @@ pub struct AuthServiceImpl {
 }
 
 impl AuthServiceImpl {
-    pub fn new(pool: PgPool, tokens: TokenService) -> Result<Self, HashError> {
+    pub fn new(pool: PgPool, tokens: Arc<TokenService>) -> Result<Self, HashError> {
         Ok(Self {
             pool,
             passwords: Arc::new(PasswordService::new()?),
-            tokens: Arc::new(tokens),
+            tokens,
             hash_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_HASHES)),
         })
     }
@@ -167,10 +167,12 @@ mod tests {
     const PASSWORD: &str = "correct horse battery";
 
     fn service(pool: PgPool) -> AuthServiceImpl {
-        let tokens = TokenService::new(&SecretString::from(
-            "0123456789abcdef0123456789abcdef".to_owned(),
-        ))
-        .unwrap();
+        let tokens = Arc::new(
+            TokenService::new(&SecretString::from(
+                "0123456789abcdef0123456789abcdef".to_owned(),
+            ))
+            .unwrap(),
+        );
         AuthServiceImpl::new(pool, tokens).unwrap()
     }
 

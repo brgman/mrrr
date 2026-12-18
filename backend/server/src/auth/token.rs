@@ -1,4 +1,4 @@
-//! Access tokens: short-lived JWTs signed with HMAC-SHA256 (HS256).
+//! Access tokens: JWTs signed with HMAC-SHA256 (HS256).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,8 +9,9 @@ use uuid::Uuid;
 
 /// Who issued the token. A token for another service is refused.
 const ISSUER: &str = "music-room";
-/// Lifetime of an access token. Short, because it cannot be revoked.
-pub const ACCESS_TTL: Duration = Duration::from_secs(15 * 60);
+/// Lifetime of an access token. There is no refresh token (keeps the project
+/// simple), so this is 24 hours. A token cannot be revoked before it expires.
+pub const ACCESS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum TokenError {
@@ -73,10 +74,7 @@ impl TokenService {
     }
 
     /// Checks signature, issuer and expiry. Used by the auth interceptor
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the auth interceptor")
-    )]
+    /// to know who is calling.
     pub fn verify(&self, token: &str) -> Result<Claims, TokenError> {
         jsonwebtoken::decode::<Claims>(token, &self.decoding, &self.validation)
             .map(|data| data.claims)
@@ -122,9 +120,9 @@ mod tests {
     #[test]
     fn expired_token_is_refused() {
         let svc = service(SECRET);
-        // Issued two hours ago: expired an hour and three quarters ago.
+        // Issued two days ago: expired a day ago.
         let token = svc
-            .issue_at(Uuid::new_v4(), now_seconds().unwrap() - 7200)
+            .issue_at(Uuid::new_v4(), now_seconds().unwrap() - 2 * 86_400)
             .unwrap();
         assert!(matches!(svc.verify(&token), Err(TokenError::Invalid)));
     }

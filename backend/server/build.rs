@@ -7,7 +7,10 @@ use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let proto_root = PathBuf::from("../../proto");
-    let protos = [proto_root.join("musicroom/v1/auth.proto")];
+    let protos = [
+        proto_root.join("musicroom/v1/auth.proto"),
+        proto_root.join("musicroom/v1/user.proto"),
+    ];
 
     // Rebuild when a .proto changes.
     println!("cargo:rerun-if-changed={}", proto_root.display());
@@ -18,8 +21,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.protoc_executable(protoc_bin_vendored::protoc_bin_path()?);
 
     tonic_prost_build::configure()
-        // The server only needs server code: no client stubs.
-        .build_client(false)
+        // Client stubs are only used by our integration tests.
+        .build_client(true)
         // Used by gRPC reflection to describe our API.
         .file_descriptor_set_path(out_dir.join("musicroom_v1_descriptor.bin"))
         .compile_with_config(config, &protos, &[proto_root])?;
