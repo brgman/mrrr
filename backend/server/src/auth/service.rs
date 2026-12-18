@@ -1,6 +1,8 @@
 //! The `AuthService` gRPC service: Register and Login.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
@@ -18,11 +20,19 @@ use crate::proto::v1::{
     RequestPasswordResetResponse, ResetPasswordRequest, ResetPasswordResponse, VerifyEmailRequest,
     VerifyEmailResponse,
 };
+use crate::rate_limit::RateLimiter;
 use crate::users::{self, UserError};
 
 /// Max password hashes computed at the same time. Each one uses ~19 MiB and
 /// a CPU core: without a limit, a flood of logins could exhaust the memory.
 const MAX_CONCURRENT_HASHES: usize = 4;
+
+/// Login attempts allowed in a burst per IP address, then one every
+/// `LOGIN_REFILL`. Brute force protection (subject V.6).
+const LOGIN_BURST: u32 = 10;
+const LOGIN_REFILL: Duration = Duration::from_secs(6);
+/// Max number of IP addresses tracked at once (bounds the memory used).
+const LOGIN_MAX_TRACKED_IPS: usize = 10_000;
 
 /// Max size of one incoming message. Our messages are tiny; a big one is an attack.
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
@@ -32,6 +42,7 @@ pub struct AuthServiceImpl {
     passwords: Arc<PasswordService>,
     tokens: Arc<TokenService>,
     mailer: Arc<dyn Mailer>,
+    login_limiter: RateLimiter<IpAddr>,
     hash_permits: Arc<Semaphore>,
 }
 
@@ -46,6 +57,7 @@ impl AuthServiceImpl {
             passwords: Arc::new(PasswordService::new()?),
             tokens,
             mailer,
+            login_limiter: RateLimiter::new(LOGIN_BURST, LOGIN_REFILL, LOGIN_MAX_TRACKED_IPS),
             hash_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_HASHES)),
         })
     }
@@ -118,6 +130,21 @@ impl AuthService for AuthServiceImpl {
         &self,
         request: Request<LoginRequest>,
     ) -> Result<Response<LoginResponse>, Status> {
+        // FIRST thing: before any validation, database access or hashing, so a
+        // flood of attempts costs the server almost nothing. Every attempt
+        // counts, successful or not.
+        // The real server always knows the caller's address; if it is missing
+        // (it should never be), all unknown callers share one bucket.
+        let ip = request
+            .remote_addr()
+            .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |addr| addr.ip());
+        if !self.login_limiter.check(&ip) {
+            info!(%ip, "login refused: too many attempts");
+            return Err(Status::resource_exhausted(
+                "too many login attempts, try again later",
+            ));
+        }
+
         let req = request.into_inner();
         // Same answer for "unknown email", "no password" and "wrong password".
         let denied = || Status::unauthenticated("invalid credentials");

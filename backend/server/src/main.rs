@@ -5,6 +5,7 @@ mod config;
 mod db;
 mod mail;
 mod proto;
+mod rate_limit;
 mod request_log;
 mod server;
 mod user_service;

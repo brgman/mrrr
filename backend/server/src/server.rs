@@ -106,8 +106,9 @@ where
 mod tests {
     use super::*;
     use crate::mail::{LogMailer, Mailer};
-    use crate::proto::v1::MeRequest;
+    use crate::proto::v1::auth_service_client::AuthServiceClient;
     use crate::proto::v1::user_service_client::UserServiceClient;
+    use crate::proto::v1::{LoginRequest, MeRequest};
     use secrecy::SecretString;
     use sqlx::PgPool;
     use tonic::{Code, Request};
@@ -220,6 +221,29 @@ mod tests {
         let response = client.me(request).await.unwrap().into_inner();
         assert_eq!(response.email, "hugo@example.com");
         assert!(!response.email_verified);
+
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn login_is_refused_after_too_many_attempts_from_one_address() {
+        // The limiter answers before any validation or database access, so a
+        // lazy (never connected) pool is enough for this test.
+        let server = start(lazy_pool()).await;
+        let mut client = AuthServiceClient::new(server.channel.clone());
+        let attempt = || LoginRequest {
+            email: "not-an-email".to_owned(), // refused by validation: cheap
+            password: "x".to_owned(),
+        };
+
+        // The 10 attempts of the burst reach the handler (and fail there).
+        for _ in 0..10 {
+            let err = client.login(attempt()).await.unwrap_err();
+            assert_eq!(err.code(), Code::InvalidArgument);
+        }
+        // The 11th is stopped by the limiter, before the handler's checks.
+        let err = client.login(attempt()).await.unwrap_err();
+        assert_eq!(err.code(), Code::ResourceExhausted);
 
         server.stop().await;
     }

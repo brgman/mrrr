@@ -1,0 +1,35 @@
+// Profile API. Every call here needs a valid access token.
+// The profile has 4 levels of visibility (subject V.1).
+syntax = "proto3";
+
+package musicroom.v1;
+
+service ProfileService {
+  // Returns the profile of the caller (all 4 levels). An account that never
+  // saved a profile gets an empty one.
+  // Errors: UNAUTHENTICATED (missing, invalid or expired token).
+  rpc GetMyProfile(GetMyProfileRequest) returns (Profile);
+
+  // Replaces the whole profile of the caller: send ALL fields, an empty field
+  // erases the old value. Returns the profile as saved.
+  // Errors: UNAUTHENTICATED, INVALID_ARGUMENT (too long, forbidden characters).
+  rpc UpdateMyProfile(UpdateMyProfileRequest) returns (Profile);
+}
+
+message GetMyProfileRequest {}
+
+message UpdateMyProfileRequest {
+  Profile profile = 1;
+}
+
+message Profile {
+  // Level 1, public: visible by everybody.
+  string display_name = 1;  // max 50 characters
+  string bio = 2;           // max 300 characters, new lines allowed
+  // Level 2, friends: visible by the owner and their friends only.
+  string phone = 3;         // max 30 characters
+  // Level 3, private: visible by the owner only.
+  string address = 4;       // max 200 characters
+  // Level 4, music preferences.
+  repeated string music_genres = 5;  // max 20 genres, 1 to 30 characters each
+}
