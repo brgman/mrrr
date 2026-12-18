@@ -3,6 +3,11 @@
 mod auth;
 mod config;
 mod db;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the friend service")
+)]
+mod friends;
 mod mail;
 mod profile_service;
 mod profiles;
