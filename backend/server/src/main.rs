@@ -4,6 +4,8 @@ mod auth;
 mod config;
 mod db;
 mod mail;
+mod profile_service;
+mod profiles;
 mod proto;
 mod rate_limit;
 mod request_log;
@@ -22,6 +24,7 @@ use crate::auth::service::AuthServiceImpl;
 use crate::auth::token::TokenService;
 use crate::config::Config;
 use crate::mail::{LogMailer, Mailer};
+use crate::profile_service::ProfileServiceImpl;
 use crate::user_service::UserServiceImpl;
 
 #[tokio::main]
@@ -84,6 +87,7 @@ async fn main() -> ExitCode {
     };
 
     let users = UserServiceImpl::new(pool.clone(), mailer);
+    let profiles = ProfileServiceImpl::new(pool.clone());
 
     // 6. Bind the port ourselves, so "address already in use" is a clear error.
     let listener = match TcpListener::bind(config.server_addr).await {
@@ -101,6 +105,7 @@ async fn main() -> ExitCode {
         server::Services {
             auth,
             users,
+            profiles,
             tokens,
         },
         config.grpc_reflection,

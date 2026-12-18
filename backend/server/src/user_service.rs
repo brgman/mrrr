@@ -7,7 +7,7 @@ use tonic::{Request, Response, Status};
 use tracing::{error, info};
 
 use crate::auth::email_tokens::{self, Purpose};
-use crate::auth::interceptor::AuthUser;
+use crate::auth::interceptor::caller;
 use crate::mail::{Mail, MailKind, Mailer};
 use crate::proto::v1::user_service_server::UserService;
 use crate::proto::v1::{
@@ -23,19 +23,6 @@ pub struct UserServiceImpl {
 impl UserServiceImpl {
     pub fn new(pool: PgPool, mailer: Arc<dyn Mailer>) -> Self {
         Self { pool, mailer }
-    }
-}
-
-/// The caller's id, put there by the interceptor. Never read from the message.
-fn caller<T>(request: &Request<T>) -> Result<uuid::Uuid, Status> {
-    match request.extensions().get::<AuthUser>() {
-        Some(AuthUser(id)) => Ok(*id),
-        None => {
-            // Cannot happen if the service is wired with the interceptor.
-            // If it does, refuse instead of guessing.
-            error!("UserService called without the auth interceptor");
-            Err(Status::unauthenticated("missing or invalid access token"))
-        }
     }
 }
 
@@ -94,6 +81,7 @@ impl UserService for UserServiceImpl {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::auth::interceptor::AuthUser;
     use crate::mail::MemoryMailer;
     use tonic::Code;
     use uuid::Uuid;

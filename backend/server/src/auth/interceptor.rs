@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use tonic::{Request, Status};
-use tracing::info;
+use tracing::{error, info};
 use uuid::Uuid;
 
 use super::token::TokenService;
@@ -20,6 +20,21 @@ const MAX_TOKEN_BYTES: usize = 2048;
 /// The authenticated caller. Put in the request extensions by the interceptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthUser(pub Uuid);
+
+/// The caller's id, for use inside a handler of a protected service.
+/// It comes ONLY from the interceptor, never from the message: a client cannot
+/// pretend to be somebody else.
+pub fn caller<T>(request: &Request<T>) -> Result<Uuid, Status> {
+    match request.extensions().get::<AuthUser>() {
+        Some(AuthUser(id)) => Ok(*id),
+        None => {
+            // Cannot happen if the service is wired with the interceptor.
+            // If it does, refuse instead of guessing.
+            error!("protected service called without the auth interceptor");
+            Err(Status::unauthenticated("missing or invalid access token"))
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct AuthInterceptor {

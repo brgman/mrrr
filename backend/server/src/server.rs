@@ -13,7 +13,9 @@ use tracing::info;
 use crate::auth::interceptor::AuthInterceptor;
 use crate::auth::service::{AuthServiceImpl, MAX_MESSAGE_BYTES};
 use crate::auth::token::TokenService;
+use crate::profile_service::ProfileServiceImpl;
 use crate::proto::v1::auth_service_server::AuthServiceServer;
+use crate::proto::v1::profile_service_server::ProfileServiceServer;
 use crate::proto::v1::user_service_server::UserServiceServer;
 use crate::user_service::UserServiceImpl;
 
@@ -40,6 +42,8 @@ pub struct Services {
     pub auth: AuthServiceImpl,
     /// Protected: every call needs a valid access token.
     pub users: UserServiceImpl,
+    /// Protected: the caller's own profile.
+    pub profiles: ProfileServiceImpl,
     /// Used by the interceptor to verify access tokens.
     pub tokens: Arc<TokenService>,
 }
@@ -67,6 +71,10 @@ where
     let interceptor = AuthInterceptor::new(services.tokens);
     let users = InterceptedService::new(
         UserServiceServer::new(services.users).max_decoding_message_size(MAX_MESSAGE_BYTES),
+        interceptor.clone(),
+    );
+    let profiles = InterceptedService::new(
+        ProfileServiceServer::new(services.profiles).max_decoding_message_size(MAX_MESSAGE_BYTES),
         interceptor,
     );
 
@@ -82,7 +90,8 @@ where
         .add_service(
             AuthServiceServer::new(services.auth).max_decoding_message_size(MAX_MESSAGE_BYTES),
         )
-        .add_service(users);
+        .add_service(users)
+        .add_service(profiles);
 
     if enable_reflection {
         // Reflection describes our API to tools like grpcurl. Useful in dev,
@@ -107,8 +116,9 @@ mod tests {
     use super::*;
     use crate::mail::{LogMailer, Mailer};
     use crate::proto::v1::auth_service_client::AuthServiceClient;
+    use crate::proto::v1::profile_service_client::ProfileServiceClient;
     use crate::proto::v1::user_service_client::UserServiceClient;
-    use crate::proto::v1::{LoginRequest, MeRequest};
+    use crate::proto::v1::{GetMyProfileRequest, LoginRequest, MeRequest};
     use secrecy::SecretString;
     use sqlx::PgPool;
     use tonic::{Code, Request};
@@ -134,7 +144,8 @@ mod tests {
         let services = Services {
             auth: AuthServiceImpl::new(pool.clone(), Arc::clone(&tokens), Arc::clone(&mailer))
                 .unwrap(),
-            users: UserServiceImpl::new(pool, mailer),
+            users: UserServiceImpl::new(pool.clone(), mailer),
+            profiles: ProfileServiceImpl::new(pool),
             tokens: Arc::clone(&tokens),
         };
         let handle = tokio::spawn(serve(listener, services, false, async {
@@ -245,6 +256,18 @@ mod tests {
         let err = client.login(attempt()).await.unwrap_err();
         assert_eq!(err.code(), Code::ResourceExhausted);
 
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn profile_calls_without_valid_token_are_refused() {
+        let server = start(lazy_pool()).await;
+        let mut client = ProfileServiceClient::new(server.channel.clone());
+        let err = client
+            .get_my_profile(GetMyProfileRequest {})
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Code::Unauthenticated);
         server.stop().await;
     }
 }

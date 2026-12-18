@@ -10,6 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let protos = [
         proto_root.join("musicroom/v1/auth.proto"),
         proto_root.join("musicroom/v1/user.proto"),
+        proto_root.join("musicroom/v1/profile.proto"),
     ];
 
     // Rebuild when a .proto changes.
