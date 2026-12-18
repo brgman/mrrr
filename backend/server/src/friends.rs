@@ -106,6 +106,9 @@ pub async fn accept(pool: &PgPool, me: Uuid, from: Uuid) -> Result<bool, sqlx::E
     Ok(done.rows_affected() == 1)
 }
 
+/// Max number of people returned by a list: a response must stay bounded.
+pub const MAX_LIST: i64 = 500;
+
 /// Ends whatever exists between `me` and `other`: removes a friend, declines
 /// a received request, or cancels a sent one. Returns `false` if nothing existed.
 pub async fn remove(pool: &PgPool, me: Uuid, other: Uuid) -> Result<bool, sqlx::Error> {
@@ -122,6 +125,10 @@ pub async fn remove(pool: &PgPool, me: Uuid, other: Uuid) -> Result<bool, sqlx::
 }
 
 /// `true` if the two users are friends (an accepted request, in any direction).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the profile visibility in a later commit")
+)]
 pub async fn are_friends(pool: &PgPool, a: Uuid, b: Uuid) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM friendships \
@@ -141,9 +148,10 @@ pub async fn list_friends(pool: &PgPool, me: Uuid) -> Result<Vec<Uuid>, sqlx::Er
         "SELECT CASE WHEN requester_id = $1 THEN addressee_id ELSE requester_id END \
          FROM friendships \
          WHERE status = 'accepted' AND (requester_id = $1 OR addressee_id = $1) \
-         ORDER BY responded_at, created_at",
+         ORDER BY responded_at, created_at LIMIT $2",
     )
     .bind(me)
+    .bind(MAX_LIST)
     .fetch_all(pool)
     .await
 }
@@ -152,9 +160,10 @@ pub async fn list_friends(pool: &PgPool, me: Uuid) -> Result<Vec<Uuid>, sqlx::Er
 pub async fn list_incoming(pool: &PgPool, me: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar::<_, Uuid>(
         "SELECT requester_id FROM friendships \
-         WHERE addressee_id = $1 AND status = 'pending' ORDER BY created_at",
+         WHERE addressee_id = $1 AND status = 'pending' ORDER BY created_at LIMIT $2",
     )
     .bind(me)
+    .bind(MAX_LIST)
     .fetch_all(pool)
     .await
 }

@@ -1,0 +1,58 @@
+// Friends API. Every call here needs a valid access token.
+// Subject V.1: some profile information is only available to friends.
+syntax = "proto3";
+
+package musicroom.v1;
+
+service FriendService {
+  // Asks the owner of this email to be friends.
+  // The answer is the SAME whether the email has an account or not: it must
+  // not reveal which emails are registered. If that person had already asked
+  // you, you become friends at once.
+  // Errors: INVALID_ARGUMENT (malformed email, or your own email).
+  rpc SendFriendRequest(SendFriendRequestRequest) returns (SendFriendRequestResponse);
+
+  // Requests received and not answered yet.
+  rpc ListIncomingRequests(ListIncomingRequestsRequest) returns (PeopleList);
+
+  // Accepts the request received from this user.
+  // Errors: INVALID_ARGUMENT (bad id), NOT_FOUND (no pending request from them).
+  rpc AcceptFriendRequest(AcceptFriendRequestRequest) returns (AcceptFriendRequestResponse);
+
+  // Ends the relationship with this user: removes a friend, declines a
+  // received request, or cancels a sent one.
+  // Errors: INVALID_ARGUMENT (bad id), NOT_FOUND (nothing to remove).
+  rpc RemoveFriend(RemoveFriendRequest) returns (RemoveFriendResponse);
+
+  // My friends (at most 500).
+  rpc ListFriends(ListFriendsRequest) returns (PeopleList);
+}
+
+message SendFriendRequestRequest {
+  string email = 1;
+}
+message SendFriendRequestResponse {}
+
+message ListIncomingRequestsRequest {}
+
+message AcceptFriendRequestRequest {
+  string user_id = 1;  // UUID of the user who sent the request
+}
+message AcceptFriendRequestResponse {}
+
+message RemoveFriendRequest {
+  string user_id = 1;  // UUID of the other user
+}
+message RemoveFriendResponse {}
+
+message ListFriendsRequest {}
+
+// Only what is public: the id and the public display name.
+message Person {
+  string user_id = 1;
+  string display_name = 2;  // empty if the person has not set one
+}
+
+message PeopleList {
+  repeated Person people = 1;
+}

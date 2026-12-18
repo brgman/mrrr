@@ -13,8 +13,10 @@ use tracing::info;
 use crate::auth::interceptor::AuthInterceptor;
 use crate::auth::service::{AuthServiceImpl, MAX_MESSAGE_BYTES};
 use crate::auth::token::TokenService;
+use crate::friend_service::FriendServiceImpl;
 use crate::profile_service::ProfileServiceImpl;
 use crate::proto::v1::auth_service_server::AuthServiceServer;
+use crate::proto::v1::friend_service_server::FriendServiceServer;
 use crate::proto::v1::profile_service_server::ProfileServiceServer;
 use crate::proto::v1::user_service_server::UserServiceServer;
 use crate::user_service::UserServiceImpl;
@@ -44,6 +46,8 @@ pub struct Services {
     pub users: UserServiceImpl,
     /// Protected: the caller's own profile.
     pub profiles: ProfileServiceImpl,
+    /// Protected: friend requests and friend lists.
+    pub friends: FriendServiceImpl,
     /// Used by the interceptor to verify access tokens.
     pub tokens: Arc<TokenService>,
 }
@@ -75,6 +79,10 @@ where
     );
     let profiles = InterceptedService::new(
         ProfileServiceServer::new(services.profiles).max_decoding_message_size(MAX_MESSAGE_BYTES),
+        interceptor.clone(),
+    );
+    let friends = InterceptedService::new(
+        FriendServiceServer::new(services.friends).max_decoding_message_size(MAX_MESSAGE_BYTES),
         interceptor,
     );
 
@@ -91,7 +99,8 @@ where
             AuthServiceServer::new(services.auth).max_decoding_message_size(MAX_MESSAGE_BYTES),
         )
         .add_service(users)
-        .add_service(profiles);
+        .add_service(profiles)
+        .add_service(friends);
 
     if enable_reflection {
         // Reflection describes our API to tools like grpcurl. Useful in dev,
@@ -116,9 +125,10 @@ mod tests {
     use super::*;
     use crate::mail::{LogMailer, Mailer};
     use crate::proto::v1::auth_service_client::AuthServiceClient;
+    use crate::proto::v1::friend_service_client::FriendServiceClient;
     use crate::proto::v1::profile_service_client::ProfileServiceClient;
     use crate::proto::v1::user_service_client::UserServiceClient;
-    use crate::proto::v1::{GetMyProfileRequest, LoginRequest, MeRequest};
+    use crate::proto::v1::{GetMyProfileRequest, ListFriendsRequest, LoginRequest, MeRequest};
     use secrecy::SecretString;
     use sqlx::PgPool;
     use tonic::{Code, Request};
@@ -145,7 +155,8 @@ mod tests {
             auth: AuthServiceImpl::new(pool.clone(), Arc::clone(&tokens), Arc::clone(&mailer))
                 .unwrap(),
             users: UserServiceImpl::new(pool.clone(), mailer),
-            profiles: ProfileServiceImpl::new(pool),
+            profiles: ProfileServiceImpl::new(pool.clone()),
+            friends: FriendServiceImpl::new(pool),
             tokens: Arc::clone(&tokens),
         };
         let handle = tokio::spawn(serve(listener, services, false, async {
@@ -265,6 +276,18 @@ mod tests {
         let mut client = ProfileServiceClient::new(server.channel.clone());
         let err = client
             .get_my_profile(GetMyProfileRequest {})
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Code::Unauthenticated);
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn friend_calls_without_valid_token_are_refused() {
+        let server = start(lazy_pool()).await;
+        let mut client = FriendServiceClient::new(server.channel.clone());
+        let err = client
+            .list_friends(ListFriendsRequest {})
             .await
             .unwrap_err();
         assert_eq!(err.code(), Code::Unauthenticated);

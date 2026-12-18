@@ -3,10 +3,7 @@
 mod auth;
 mod config;
 mod db;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the friend service")
-)]
+mod friend_service;
 mod friends;
 mod mail;
 mod profile_service;
@@ -28,6 +25,7 @@ use tracing_subscriber::EnvFilter;
 use crate::auth::service::AuthServiceImpl;
 use crate::auth::token::TokenService;
 use crate::config::Config;
+use crate::friend_service::FriendServiceImpl;
 use crate::mail::{LogMailer, Mailer};
 use crate::profile_service::ProfileServiceImpl;
 use crate::user_service::UserServiceImpl;
@@ -72,8 +70,6 @@ async fn main() -> ExitCode {
     };
 
     // 5. Build the services (password hashing parameters are checked here).
-    //    ONE token service, shared (Arc) by the login code that issues tokens
-    //    and by the interceptor that verifies them.
     let tokens = match TokenService::new(&config.jwt_secret) {
         Ok(tokens) => Arc::new(tokens),
         Err(e) => {
@@ -93,6 +89,7 @@ async fn main() -> ExitCode {
 
     let users = UserServiceImpl::new(pool.clone(), mailer);
     let profiles = ProfileServiceImpl::new(pool.clone());
+    let friends = FriendServiceImpl::new(pool.clone());
 
     // 6. Bind the port ourselves, so "address already in use" is a clear error.
     let listener = match TcpListener::bind(config.server_addr).await {
@@ -111,6 +108,7 @@ async fn main() -> ExitCode {
             auth,
             users,
             profiles,
+            friends,
             tokens,
         },
         config.grpc_reflection,

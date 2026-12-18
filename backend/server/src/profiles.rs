@@ -1,6 +1,8 @@
 //! Profile data: validation rules and database access for the `profiles` table.
 //! Every query uses bound parameters (`$1`): no SQL injection is possible.
 
+use std::collections::HashMap;
+
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -107,6 +109,21 @@ pub async fn get(pool: &PgPool, user_id: Uuid) -> Result<Option<ProfileFields>, 
             music_genres,
         },
     ))
+}
+
+/// Public display names of several users at once (one query).
+/// Users without a saved profile are simply absent from the result.
+pub async fn display_names(
+    pool: &PgPool,
+    user_ids: &[Uuid],
+) -> Result<HashMap<Uuid, String>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT user_id, display_name FROM profiles WHERE user_id = ANY($1)",
+    )
+    .bind(user_ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
 }
 
 /// Creates or replaces the profile of `user_id` (one statement: no race
