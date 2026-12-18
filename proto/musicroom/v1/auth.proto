@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+package musicroom.v1;
+
+service AuthService {
+  // Creates an account with an email and a password.
+  // Errors: INVALID_ARGUMENT (bad email or weak password),
+  //         ALREADY_EXISTS (email already registered).
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+
+  // Checks the credentials and returns a short-lived access token.
+  // Errors: INVALID_ARGUMENT (malformed input),
+  //         UNAUTHENTICATED (unknown email OR wrong password: same answer).
+  rpc Login(LoginRequest) returns (LoginResponse);
+}
+
+message RegisterRequest {
+  string email = 1;     // case-insensitive, 3 to 254 characters
+  string password = 2;  // 10 to 128 bytes
+}
+
+message RegisterResponse {
+  string user_id = 1;   // UUID of the new account
+}
+
+message LoginRequest {
+  string email = 1;
+  string password = 2;
+}
+
+message LoginResponse {
+  string access_token = 1;       // JWT, send it as "authorization: Bearer <token>"
+  int64 expires_in_seconds = 2;  // lifetime of the access token
+}

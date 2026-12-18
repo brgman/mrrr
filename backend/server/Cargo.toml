@@ -20,6 +20,15 @@ tower-http.workspace = true
 http.workspace = true
 uuid.workspace = true
 sqlx.workspace = true
+prost.workspace = true
+serde.workspace = true
+tonic-prost.workspace = true
+argon2.workspace = true
+jsonwebtoken.workspace = true
+
+[build-dependencies]
+tonic-prost-build.workspace = true
+protoc-bin-vendored.workspace = true
 
 [lints]
 workspace = true

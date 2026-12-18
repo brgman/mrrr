@@ -58,8 +58,8 @@ backend-build: ## Compile the back-end (debug)
 	$(RUN_BACKEND) cargo build --locked
 
 backend-run: ## Run the back-end on 127.0.0.1:50051 (needs: make db-up)
-	$(COMPOSE) up --no-deps backend
-
+	$(COMPOSE) run --rm --no-deps --service-ports backend
+	
 backend-test: ## Run back-end unit tests
 	$(RUN_BACKEND) cargo test --locked
 

@@ -23,7 +23,6 @@ pub enum ConfigError {
 #[derive(Debug)]
 pub struct Config {
     pub server_addr: SocketAddr,
-    #[expect(dead_code, reason = "used by the auth service in commit 06")]
     pub jwt_secret: SecretString,
     /// PostgreSQL connection URL. It contains the password, so it is a secret.
     pub database_url: SecretString,

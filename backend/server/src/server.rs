@@ -8,6 +8,9 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 use tracing::info;
 
+use crate::auth::service::{AuthServiceImpl, MAX_MESSAGE_BYTES};
+use crate::proto::v1::auth_service_server::AuthServiceServer;
+
 /// Max time to produce a response. Protects against slow or stuck handlers.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Max in-flight requests on ONE connection. Limits abuse by a single client.
@@ -31,6 +34,7 @@ pub enum ServeError {
 /// bind port 0 and get a free random port.
 pub async fn serve<F>(
     listener: TcpListener,
+    auth: AuthServiceImpl,
     enable_reflection: bool,
     shutdown: F,
 ) -> Result<(), ServeError>
@@ -49,13 +53,15 @@ where
         .tcp_nodelay(true)
         // Outermost layer: sees every call, including unknown methods.
         .layer(crate::request_log::layer())
-        .add_service(health_service);
+        .add_service(health_service)
+        .add_service(AuthServiceServer::new(auth).max_decoding_message_size(MAX_MESSAGE_BYTES));
 
     if enable_reflection {
         // Reflection describes our API to tools like grpcurl. Useful in dev,
         // but it also helps an attacker map the API, so it is opt-in.
         let reflection = tonic_reflection::server::Builder::configure()
             .register_encoded_file_descriptor_set(tonic_health::pb::FILE_DESCRIPTOR_SET)
+            .register_encoded_file_descriptor_set(crate::proto::FILE_DESCRIPTOR_SET)
             .build_v1()?;
         router = router.add_service(reflection);
         info!("gRPC reflection enabled");
@@ -71,6 +77,8 @@ where
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::auth::token::TokenService;
+    use secrecy::SecretString;
     use tonic_health::pb::HealthCheckRequest;
     use tonic_health::pb::health_check_response::ServingStatus;
     use tonic_health::pb::health_client::HealthClient;
@@ -82,7 +90,13 @@ mod tests {
         let addr = listener.local_addr().unwrap();
 
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(serve(listener, false, async {
+        // A lazy pool never connects until used: this test needs no database.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://u:p@localhost/none")
+            .unwrap();
+        let tokens = TokenService::new(&SecretString::from("x".repeat(32))).unwrap();
+        let auth = AuthServiceImpl::new(pool, tokens).unwrap();
+        let server = tokio::spawn(serve(listener, auth, false, async {
             let _ = stop_rx.await;
         }));
 

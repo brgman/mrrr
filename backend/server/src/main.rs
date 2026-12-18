@@ -1,9 +1,12 @@
-//! back-end entry point
+//! Music-room back-end entry point.
 
+mod auth;
 mod config;
 mod db;
+mod proto;
 mod request_log;
 mod server;
+mod users;
 
 use std::process::ExitCode;
 
@@ -11,6 +14,8 @@ use tokio::net::TcpListener;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
+use crate::auth::service::AuthServiceImpl;
+use crate::auth::token::TokenService;
 use crate::config::Config;
 
 #[tokio::main]
@@ -48,7 +53,23 @@ async fn main() -> ExitCode {
         }
     };
 
-    // 5. Bind the port ourselves, so "address already in use" is a clear error.
+    // 5. Build the services (password hashing parameters are checked here).
+    let tokens = match TokenService::new(&config.jwt_secret) {
+        Ok(tokens) => tokens,
+        Err(e) => {
+            error!(error = %e, "cannot use JWT_SECRET");
+            return ExitCode::FAILURE;
+        }
+    };
+    let auth = match AuthServiceImpl::new(pool.clone(), tokens) {
+        Ok(auth) => auth,
+        Err(e) => {
+            error!(error = %e, "cannot start authentication service");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // 6. Bind the port ourselves, so "address already in use" is a clear error.
     let listener = match TcpListener::bind(config.server_addr).await {
         Ok(l) => l,
         Err(e) => {
@@ -58,8 +79,8 @@ async fn main() -> ExitCode {
     };
     info!(addr = %config.server_addr, "gRPC server listening");
 
-    // 6. Serve until Ctrl+C or SIGTERM. In-flight requests are allowed to finish.
-    let result = server::serve(listener, config.grpc_reflection, shutdown_signal()).await;
+    // 7. Serve until Ctrl+C or SIGTERM. In-flight requests are allowed to finish.
+    let result = server::serve(listener, auth, config.grpc_reflection, shutdown_signal()).await;
 
     // Close database connections cleanly before exiting.
     pool.close().await;
