@@ -10,8 +10,10 @@
 #                                                                              #
 # **************************************************************************** #
 
-COMPOSE ?= $(shell if command -v podman >/dev/null 2>&1; then echo "podman compose"; \
+COMPOSE ?= $(shell if command -v podman-compose >/dev/null 2>&1; then echo "podman-compose"; \
+             elif command -v podman >/dev/null 2>&1; then echo "podman compose"; \
              elif command -v docker >/dev/null 2>&1; then echo "docker compose"; fi)
+			
 RUN_BACKEND := $(COMPOSE) run --rm backend
 
 .PHONY: help check-tools env deps dev-image backend-shell \

@@ -72,6 +72,21 @@ where
     }
 }
 
+fn optional_bool<F>(lookup: &F, name: &'static str, default: bool) -> Result<bool, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    match lookup(name).as_deref().map(str::trim) {
+        None | Some("") => Ok(default),
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        Some(_) => Err(ConfigError::Invalid {
+            name,
+            reason: "expected `true` or `false`".to_owned(),
+        }),
+    }
+}
+
 // ======================
 // = Tests
 
